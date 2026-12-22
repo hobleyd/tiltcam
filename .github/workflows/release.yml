@@ -1,0 +1,212 @@
+name: tiltcam-release
+
+# Every push and pull request to main runs the tests on all three desktops.
+# A push to main also tags the commit with the version in tiltcam/Cargo.toml
+# and publishes the desktop builds to the GitHub release of that tag
+# ("tiltcam-<version>"). Bump the version in tiltcam/Cargo.toml to start a new
+# release; pushes without a bump refresh the assets of the current one.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
+      # Release profile: the end-to-end gouge check is slow unoptimised.
+      - name: Test (includes the gouge check)
+        run: cargo test --workspace --release
+
+  prepare:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get version from tiltcam/Cargo.toml
+        id: version
+        run: |
+          VERSION=$(grep -m1 '^version' tiltcam/Cargo.toml | cut -d'"' -f2)
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tiltcam/Cargo.toml version '$VERSION' is not semver" >&2; exit 1 ;;
+          esac
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Releasing $VERSION"
+
+      - name: Push version tag
+        uses: EndBug/latest-tag@latest
+        with:
+          tag-name: ${{ steps.version.outputs.version }}
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build universal binaries
+        run: |
+          cargo build --workspace --release --target aarch64-apple-darwin
+          cargo build --workspace --release --target x86_64-apple-darwin
+          mkdir -p universal
+          for bin in tiltcam tiltcam-cli; do
+            lipo -create -output "universal/$bin" \
+              "target/aarch64-apple-darwin/release/$bin" \
+              "target/x86_64-apple-darwin/release/$bin"
+          done
+
+      # Ad-hoc signed only: on first launch, right-click the app and choose
+      # Open (or clear the quarantine flag) since it is not notarized.
+      - name: Assemble TiltCAM.app
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          APP="dmg/TiltCAM.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp universal/tiltcam universal/tiltcam-cli "$APP/Contents/MacOS/"
+          cp -R machines "$APP/Contents/Resources/"
+          sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          cp -R machines dmg/machines
+          cp README.md dmg/
+          ln -s /Applications dmg/Applications
+
+      - name: Create DMG
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          hdiutil create -volname "TiltCAM $VERSION" -srcfolder dmg -ov -format UDZO \
+            "tiltcam-$VERSION.dmg"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 'tiltcam-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: 'tiltcam-${{ needs.prepare.outputs.version }}.dmg'
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo build --workspace --release
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=${{ needs.prepare.outputs.version }}" packaging\windows\tiltcam.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $v = "${{ needs.prepare.outputs.version }}"
+          $dir = "dist\tiltcam-$v-windows"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target\release\tiltcam.exe, target\release\tiltcam-cli.exe, README.md $dir
+          Copy-Item -Recurse machines $dir
+          Compress-Archive -Path $dir -DestinationPath "dist\tiltcam-$v-windows-x64.zip"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 'tiltcam-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: |
+            dist/tiltcam-${{ needs.prepare.outputs.version }}.exe
+            dist/tiltcam-${{ needs.prepare.outputs.version }}-windows-x64.zip
+
+  build-linux:
+    needs: prepare
+    # Oldest supported runner, so the binaries' glibc requirement stays low.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libx11-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libwayland-dev
+
+      - run: cargo build --workspace --release
+
+      - name: Build .deb and tarball
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          PKG="pkg/tiltcam_${VERSION}_amd64"
+          install -Dm755 target/release/tiltcam "$PKG/usr/bin/tiltcam"
+          install -Dm755 target/release/tiltcam-cli "$PKG/usr/bin/tiltcam-cli"
+          install -Dm644 packaging/linux/tiltcam.desktop "$PKG/usr/share/applications/tiltcam.desktop"
+          mkdir -p "$PKG/usr/share/tiltcam" "$PKG/DEBIAN"
+          cp -R machines README.md "$PKG/usr/share/tiltcam/"
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: tiltcam
+          Version: $VERSION
+          Section: graphics
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6, libgl1, libxkbcommon0, libx11-6, libxcursor1, libxrandr2, libxi6
+          Recommends: xdg-desktop-portal
+          Maintainer: TiltCAM <noreply@github.com>
+          Description: STL to Fanuc G68.2 tilted-workplane (3+2) CAM
+           Desktop app and command line tool that turn an STL into 3+2 toolpaths
+           and Fanuc 30i/31i-B5 G68.2 G-code for 5/6-axis machines.
+          EOF
+          dpkg-deb --build --root-owner-group "$PKG"
+          mv "pkg/tiltcam_${VERSION}_amd64.deb" .
+
+          TAR="tiltcam-$VERSION-linux-x64"
+          mkdir -p "$TAR"
+          cp target/release/tiltcam target/release/tiltcam-cli README.md packaging/linux/tiltcam.desktop "$TAR/"
+          cp -R machines "$TAR/"
+          tar czf "$TAR.tar.gz" "$TAR"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 'tiltcam-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: |
+            tiltcam_${{ needs.prepare.outputs.version }}_amd64.deb
+            tiltcam-${{ needs.prepare.outputs.version }}-linux-x64.tar.gz

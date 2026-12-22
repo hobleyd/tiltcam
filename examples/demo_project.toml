@@ -1,0 +1,552 @@
+name = "DEMO_PART"
+stl_path = "demo_part.stl"
+stl_scale = 1.0
+wcs_origin = "stock_top_center"
+
+[stock]
+margin_xy = 2.0
+margin_top = 2.0
+margin_bottom = 0.0
+
+[settings]
+resolution = 0.0
+voxel = 0.0
+access_angle_deg = 80.0
+max_tilt_deg = 100.0
+max_setups = 6
+
+[fixture]
+enabled = true
+xy_margin = 0.0
+height = 100.0
+
+[[tools]]
+number = 1
+name = "10MM 3FL CARBIDE"
+kind = "flat_end_mill"
+diameter = 10.0
+flute_length = 22.0
+stickout = 35.0
+holder_diameter = 32.0
+length = 100.0
+rpm = 8000.0
+feed = 1600.0
+plunge_feed = 300.0
+
+[[tools]]
+number = 2
+name = "6MM BALL"
+kind = "ball_end_mill"
+diameter = 6.0
+flute_length = 12.0
+stickout = 30.0
+holder_diameter = 25.0
+length = 100.0
+rpm = 12000.0
+feed = 2000.0
+plunge_feed = 500.0
+
+[[tools]]
+number = 3
+name = "6.8MM DRILL"
+kind = "drill"
+diameter = 6.8
+flute_length = 40.0
+stickout = 60.0
+holder_diameter = 0.0
+length = 120.0
+rpm = 2200.0
+feed = 250.0
+plunge_feed = 250.0
+
+[[setups]]
+name = "TOP"
+enabled = true
+origin = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[setups.euler]
+i = 0.0
+j = 0.0
+k = 0.0
+
+[[setups.operations]]
+name = "Rough (Z-level)"
+kind = "rough"
+enabled = true
+tool = 1
+stepdown = 2.5
+stepover = 4.5
+allowance = 0.3
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Raster finish"
+kind = "raster_finish"
+enabled = true
+tool = 2
+stepdown = 1.5
+stepover = 0.48
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 60.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Waterline finish"
+kind = "waterline_finish"
+enabled = true
+tool = 2
+stepdown = 0.48
+stepover = 2.7
+allowance = 0.0
+direction = "x"
+min_slope = 50.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Drill holes"
+kind = "drill"
+enabled = true
+tool = 3
+stepdown = 1.7
+stepover = 3.06
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 6.8
+hole_tolerance = 0.3
+coolant = true
+
+[[setups]]
+name = "BACK +Y"
+enabled = true
+origin = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[setups.euler]
+i = 180.0
+j = 90.0
+k = 0.0
+
+[[setups.operations]]
+name = "Rough (Z-level)"
+kind = "rough"
+enabled = true
+tool = 1
+stepdown = 2.5
+stepover = 4.5
+allowance = 0.3
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Raster finish"
+kind = "raster_finish"
+enabled = true
+tool = 2
+stepdown = 1.5
+stepover = 0.48
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 60.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Waterline finish"
+kind = "waterline_finish"
+enabled = true
+tool = 2
+stepdown = 0.48
+stepover = 2.7
+allowance = 0.0
+direction = "x"
+min_slope = 50.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Drill holes"
+kind = "drill"
+enabled = true
+tool = 3
+stepdown = 1.7
+stepover = 3.06
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 6.8
+hole_tolerance = 0.3
+coolant = true
+
+[[setups]]
+name = "FRONT -Y"
+enabled = true
+origin = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[setups.euler]
+i = 0.0
+j = 90.0
+k = 0.0
+
+[[setups.operations]]
+name = "Rough (Z-level)"
+kind = "rough"
+enabled = true
+tool = 1
+stepdown = 2.5
+stepover = 4.5
+allowance = 0.3
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Raster finish"
+kind = "raster_finish"
+enabled = true
+tool = 2
+stepdown = 1.5
+stepover = 0.48
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 60.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Waterline finish"
+kind = "waterline_finish"
+enabled = true
+tool = 2
+stepdown = 0.48
+stepover = 2.7
+allowance = 0.0
+direction = "x"
+min_slope = 50.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Drill holes"
+kind = "drill"
+enabled = true
+tool = 3
+stepdown = 1.7
+stepover = 3.06
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 6.8
+hole_tolerance = 0.3
+coolant = true
+
+[[setups]]
+name = "LEFT -X"
+enabled = true
+origin = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[setups.euler]
+i = -90.0
+j = 90.0
+k = 0.0
+
+[[setups.operations]]
+name = "Rough (Z-level)"
+kind = "rough"
+enabled = true
+tool = 1
+stepdown = 2.5
+stepover = 4.5
+allowance = 0.3
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Raster finish"
+kind = "raster_finish"
+enabled = true
+tool = 2
+stepdown = 1.5
+stepover = 0.48
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 60.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Waterline finish"
+kind = "waterline_finish"
+enabled = true
+tool = 2
+stepdown = 0.48
+stepover = 2.7
+allowance = 0.0
+direction = "x"
+min_slope = 50.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Drill holes"
+kind = "drill"
+enabled = true
+tool = 3
+stepdown = 1.7
+stepover = 3.06
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 6.8
+hole_tolerance = 0.3
+coolant = true
+
+[[setups]]
+name = "RIGHT +X"
+enabled = true
+origin = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[setups.euler]
+i = 90.0
+j = 90.0
+k = 0.0
+
+[[setups.operations]]
+name = "Rough (Z-level)"
+kind = "rough"
+enabled = true
+tool = 1
+stepdown = 2.5
+stepover = 4.5
+allowance = 0.3
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Raster finish"
+kind = "raster_finish"
+enabled = true
+tool = 2
+stepdown = 1.5
+stepover = 0.48
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 60.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Waterline finish"
+kind = "waterline_finish"
+enabled = true
+tool = 2
+stepdown = 0.48
+stepover = 2.7
+allowance = 0.0
+direction = "x"
+min_slope = 50.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Drill holes"
+kind = "drill"
+enabled = true
+tool = 3
+stepdown = 1.7
+stepover = 3.06
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 6.8
+hole_tolerance = 0.3
+coolant = true
+
+[[setups]]
+name = "PLANE 6"
+enabled = true
+origin = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[setups.euler]
+i = 0.0
+j = 19.999751
+k = 0.0
+
+[[setups.operations]]
+name = "Rough (Z-level)"
+kind = "rough"
+enabled = true
+tool = 1
+stepdown = 2.5
+stepover = 4.5
+allowance = 0.3
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Raster finish"
+kind = "raster_finish"
+enabled = true
+tool = 2
+stepdown = 1.5
+stepover = 0.48
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 60.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Waterline finish"
+kind = "waterline_finish"
+enabled = true
+tool = 2
+stepdown = 0.48
+stepover = 2.7
+allowance = 0.0
+direction = "x"
+min_slope = 50.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 0.0
+hole_tolerance = 0.3
+coolant = true
+
+[[setups.operations]]
+name = "Drill holes"
+kind = "drill"
+enabled = true
+tool = 3
+stepdown = 1.7
+stepover = 3.06
+allowance = 0.0
+direction = "x"
+min_slope = 0.0
+max_slope = 90.0
+restrict_to_setup = true
+clearance = 5.0
+peck = 6.8
+hole_tolerance = 0.3
+coolant = true

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TiltCAM
+Comment=STL to Fanuc G68.2 tilted-workplane CAM
+Exec=tiltcam %f
+Terminal=false
+Categories=Graphics;Engineering;
+MimeType=model/stl;

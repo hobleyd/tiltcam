@@ -1,0 +1,6 @@
+/target
+*.nc
+!examples/*.nc
+.DS_Store
+# regenerate with: cargo run --release --bin tiltcam-cli -- --demo examples/demo_part.stl
+examples/demo_part.stl

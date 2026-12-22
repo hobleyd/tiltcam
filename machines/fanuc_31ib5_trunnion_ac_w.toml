@@ -1,0 +1,84 @@
+# Machine definition for TiltCAM.
+#
+# Default: 6-axis machine = X Y Z linear + A/C trunnion table + W quill, Fanuc 31i-B5.
+# Copy this file, edit it to match your machine, and load it in the app
+# (Machine ▸ Load…). VERIFY ROTARY DIRECTIONS ON THE MACHINE before cutting:
+# jog A+ and C+ and compare with what the app predicts for a test plane.
+
+name = "Fanuc 31i-B5 · XYZ + A/C trunnion + W"
+
+[controller]
+program_number = 1000
+units = "mm"                 # "mm" or "inch" (G21 / G20)
+wcs = "G54"
+line_numbers = false
+line_number_increment = 10
+safe_start_block = "G17 G40 G49 G80 G69 G90 G94"
+z_retract_block = "G91 G28 Z0.\nG90"
+rotary_home_block = "G91 G28 {P}0. {S}0.\nG90"   # {P}/{S} = primary/secondary letters; "" to skip
+tool_change = "T{T} M06"
+rotary_home_before_tool_change = false   # true if the ATC needs A/C at 0
+tlc_after_g53_1 = true         # G43 H.. is applied after G53.1 (Fanuc tilted-plane practice)
+coolant_on = "M08"
+coolant_off = "M09"
+canned_cycles = true           # G81 / G83 inside G68.2
+comment_expected_angles = true # "(EXPECT A-90. C0.)" after each G53.1
+decimals = 3
+max_feed = 10000.0
+
+[kinematics]
+kind = "table_table"           # table_table | head_head | head_table
+tool_axis = [0.0, 0.0, 1.0]    # spindle direction (tip -> spindle) with head axes at 0
+# The control picks one of two solutions for G53.1 according to a parameter.
+# Set this to match it, so the predicted angles shown/commented are right:
+# primary_negative | primary_positive | shortest
+solution_preference = "primary_negative"
+head_pivot_offset = [0.0, 0.0, 0.0]
+
+# Primary = tilting trunnion axis on the bed (A, about X).
+[kinematics.primary]
+name = "A"
+axis = [1.0, 0.0, 0.0]
+pivot = [0.0, 0.0, 0.0]        # point on the A centre line, machine coords (travel check only)
+direction = -1.0               # ISO: table axes rotate the PART opposite to the axis sign
+min = -120.0
+max = 30.0
+continuous = false
+
+# Secondary = rotary table riding on the trunnion (C, about Z).
+[kinematics.secondary]
+name = "C"
+axis = [0.0, 0.0, 1.0]
+pivot = [0.0, 0.0, 0.0]
+direction = -1.0
+min = -360.0
+max = 360.0
+continuous = true
+
+[[linear]]
+name = "X"
+min = -400.0
+max = 400.0
+
+[[linear]]
+name = "Y"
+min = -300.0
+max = 300.0
+
+[[linear]]
+name = "Z"
+min = -500.0
+max = 0.0
+
+# 6th axis: linear W quill parallel to Z. If program_position is set it is
+# positioned with G53 before each operation and held; otherwise never commanded.
+[extra_linear]
+name = "W"
+direction = [0.0, 0.0, 1.0]
+min = 0.0
+max = 300.0
+# program_position = 0.0
+
+[travel_check]
+enabled = false
+wcs_origin_machine = [0.0, 0.0, -350.0]   # G54 X Y Z with A=C=0
