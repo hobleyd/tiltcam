@@ -74,7 +74,9 @@ jobs:
 
   build-macos:
     needs: prepare
-    runs-on: macos-latest
+    # Intel runner: it builds both architectures anyway, and GitHub's arm64
+    # macOS pool has been refusing jobs for capacity.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
