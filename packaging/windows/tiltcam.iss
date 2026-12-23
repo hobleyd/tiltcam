@@ -20,6 +20,8 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
 
 [Files]
 Source: "..\..\target\release\tiltcam.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -37,3 +39,5 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\tiltcam.exe"; Description: "Launch TiltCAM"; Flags: nowait postinstall skipifsilent
+; A silent install is the in-app updater: start the new version once it's in place.
+Filename: "{app}\tiltcam.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent

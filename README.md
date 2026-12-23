@@ -45,6 +45,24 @@ version to start a new release.
 The macOS app is ad-hoc signed, not notarized: the first time, right-click it and choose
 **Open**.
 
+### Updates
+
+At startup TiltCAM checks the latest release and, if it is newer, offers **Update and
+restart**, **Later** or **Skip this version** (turn the check off, or check by hand, in the
+**Help** menu; `TILTCAM_NO_UPDATE_CHECK=1` disables it). `tiltcam --check-update` and
+`tiltcam --update` do the same from a terminal.
+
+Each release carries `update.json` and `update.json.sig`. CI signs the manifest with the
+Ed25519 key in the `TILTCAM_UPDATE_SIGNING_KEY` repository secret, and the app accepts it only
+if it verifies against the public key built into `tiltcam/src/update.rs`. The manifest holds
+the SHA-256 of each download, so nothing is installed unless it matches. Updating replaces
+`TiltCAM.app` on macOS (keep it in Applications, not on the disk image). On Windows it reruns
+the installer silently, or swaps the executables of a portable copy. On Linux it replaces
+the binaries of a tarball copy; a `.deb` install gets a link to the release page instead.
+If the signing key is ever lost, generate a new pair (`openssl genpkey -algorithm ed25519`),
+put the private key in the secret and the public key in `update.rs`. Copies with the old
+key can't verify new releases, so they must be updated by hand once.
+
 ### Desktop app
 
 1. **Machine ▸ Edit machine…**: describe your machine (see below). The app remembers it.

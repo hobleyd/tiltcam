@@ -5,6 +5,12 @@ name: tiltcam-release
 # and publishes the desktop builds to the GitHub release of that tag
 # ("tiltcam-<version>"). Bump the version in tiltcam/Cargo.toml to start a new
 # release; pushes without a bump refresh the assets of the current one.
+#
+# The last job, publish-update, adds the self-update files: one update archive
+# per platform, update.json (version, notes, archive hashes) and
+# update.json.sig, an Ed25519 signature of update.json made with the
+# TILTCAM_UPDATE_SIGNING_KEY secret. The app checks the signature against the
+# public key in tiltcam/src/update.rs before it offers or installs anything.
 
 on:
   push:
@@ -64,7 +70,7 @@ jobs:
       - name: Push version tag
         uses: EndBug/latest-tag@latest
         with:
-          tag-name: ${{ steps.version.outputs.version }}
+          ref: ${{ steps.version.outputs.version }}
 
   build-macos:
     needs: prepare
@@ -115,6 +121,16 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.version }}
           files: 'tiltcam-${{ needs.prepare.outputs.version }}.dmg'
 
+      - name: Update archive
+        run: |
+          mkdir -p update
+          COPYFILE_DISABLE=1 tar -czf "update/tiltcam-${{ needs.prepare.outputs.version }}-update-macos.tar.gz" -C dmg TiltCAM.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-macos
+          path: update/
+
   build-windows:
     needs: prepare
     runs-on: windows-latest
@@ -153,6 +169,19 @@ jobs:
           files: |
             dist/tiltcam-${{ needs.prepare.outputs.version }}.exe
             dist/tiltcam-${{ needs.prepare.outputs.version }}-windows-x64.zip
+
+      - name: Update archive
+        shell: bash
+        run: |
+          mkdir -p update
+          tar -czf "update/tiltcam-${{ needs.prepare.outputs.version }}-update-windows.tar.gz" \
+            -C target/release tiltcam.exe tiltcam-cli.exe
+          cp "dist/tiltcam-${{ needs.prepare.outputs.version }}.exe" update/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-windows
+          path: update/
 
   build-linux:
     needs: prepare
@@ -210,3 +239,105 @@ jobs:
           files: |
             tiltcam_${{ needs.prepare.outputs.version }}_amd64.deb
             tiltcam-${{ needs.prepare.outputs.version }}-linux-x64.tar.gz
+
+      - name: Update archive
+        run: |
+          mkdir -p update
+          tar -czf "update/tiltcam-${{ needs.prepare.outputs.version }}-update-linux.tar.gz" \
+            -C target/release tiltcam tiltcam-cli
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-linux
+          path: update/
+
+  publish-update:
+    needs: [prepare, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    # One at a time, so an older run can't overwrite a newer manifest.
+    concurrency:
+      group: publish-update
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: update-*
+          path: update
+          merge-multiple: true
+
+      - name: Release notes
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          git fetch --tags --force
+          PREV=$(git tag --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$VERSION" | head -1 || true)
+          if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="HEAD"; fi
+          git log --no-merges --format='- %s' $RANGE > notes.md
+          echo "Notes since ${PREV:-the start}:"; cat notes.md
+
+      - name: Write update.json
+        run: |
+          V="${{ needs.prepare.outputs.version }}"
+          sha() { sha256sum "update/$1" | cut -d' ' -f1; }
+          asset() { jq -n --arg name "$1" --arg sha "$(sha "$1")" '{name: $name, sha256: $sha}'; }
+          for f in "tiltcam-$V-update-macos.tar.gz" "tiltcam-$V-update-windows.tar.gz" \
+                   "tiltcam-$V-update-linux.tar.gz" "tiltcam-$V.exe"; do
+            test -s "update/$f" || { echo "::error::missing update/$f" >&2; exit 1; }
+          done
+          jq -n \
+            --arg version "$V" \
+            --rawfile notes notes.md \
+            --arg url "https://github.com/${{ github.repository }}/releases/tag/$V" \
+            --argjson macos "$(asset "tiltcam-$V-update-macos.tar.gz")" \
+            --argjson windows "$(asset "tiltcam-$V-update-windows.tar.gz")" \
+            --argjson linux "$(asset "tiltcam-$V-update-linux.tar.gz")" \
+            --argjson installer "$(asset "tiltcam-$V.exe")" \
+            '{version: $version, notes: $notes, url: $url,
+              assets: {macos: $macos, windows: $windows, linux: $linux, "windows-installer": $installer}}' \
+            > update/update.json
+          cat update/update.json
+
+      - name: Sign update.json
+        env:
+          SIGNING_KEY: ${{ secrets.TILTCAM_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::TILTCAM_UPDATE_SIGNING_KEY secret is not set" >&2
+            exit 1
+          fi
+          umask 077
+          KEY="$RUNNER_TEMP/update-signing-key.pem"
+          printf '%s\n' "$SIGNING_KEY" > "$KEY"
+          openssl pkeyutl -sign -inkey "$KEY" -rawin -in update/update.json -out "$RUNNER_TEMP/sig.bin"
+          base64 -w0 "$RUNNER_TEMP/sig.bin" > update/update.json.sig
+          # Check against the key the app embeds before publishing.
+          PUB=$(grep -o 'PUBLIC_KEY_B64: &str = "[^"]*"' tiltcam/src/update.rs | cut -d'"' -f2)
+          GOT=$(openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | base64 -w0)
+          rm -f "$KEY"
+          if [ "$PUB" != "$GOT" ]; then
+            echo "::error::signing key does not match PUBLIC_KEY_B64 in tiltcam/src/update.rs" >&2
+            exit 1
+          fi
+
+      # Archives first and the signed manifest last, so a client never sees a
+      # manifest whose files aren't there yet.
+      - name: Upload update archives
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 'tiltcam-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          body_path: notes.md
+          files: |
+            update/tiltcam-${{ needs.prepare.outputs.version }}-update-*.tar.gz
+
+      - name: Upload signed manifest
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 'tiltcam-${{ needs.prepare.outputs.version }}'
+          tag_name: ${{ needs.prepare.outputs.version }}
+          files: |
+            update/update.json
+            update/update.json.sig

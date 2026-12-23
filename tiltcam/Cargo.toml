@@ -1,14 +1,22 @@
 [package]
 name = "tiltcam"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "STL to Fanuc G68.2 tilted-workplane (3+2) CAM for 5/6-axis machines"
 
 [dependencies]
 anyhow = "1.0.105"
+base64 = "0.23"
 camcore = { path = "../camcore" }
+ed25519-dalek = "3"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "persistence", "default_fonts", "wayland", "x11", "accesskit"] }
 egui = "0.38.1"
+flate2 = "1"
 glam = "0.34.4"
 png = "0.18"
 rfd = "0.18.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tar = "0.4"
+ureq = "3.6"

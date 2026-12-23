@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
 mod view3d;
 
 use camcore::frame::EulerZXZ;
@@ -19,6 +20,10 @@ use std::sync::{Arc, Mutex};
 use view3d::{push_box, push_line, Camera, PaintParams, Renderer};
 
 fn main() -> eframe::Result {
+    if let Some(flag) = std::env::args().skip(1).find(|a| a == "--check-update" || a == "--update") {
+        std::process::exit(update::run_cli(flag == "--update"));
+    }
+    update::cleanup();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 920.0]).with_min_inner_size([900.0, 600.0]).with_title("TiltCAM"),
         depth_buffer: 24,
@@ -169,6 +174,34 @@ struct App {
     last_dir: Option<PathBuf>,
     start: StartArgs,
     frames: u64,
+
+    upd: UpdateUi,
+    /// Look for a new release when the app starts.
+    auto_update_check: bool,
+    /// Release the user chose to skip; not offered again at startup.
+    skipped_version: Option<String>,
+}
+
+/// Self-update state, driven by background threads that report on `rx`.
+#[derive(Default)]
+struct UpdateUi {
+    state: UpdState,
+    rx: Option<Receiver<UpdMsg>>,
+}
+
+#[derive(Default)]
+enum UpdState {
+    #[default]
+    Idle,
+    Checking { manual: bool },
+    Available(update::Manifest),
+    Installing { version: String, progress: Arc<update::Progress> },
+    Message { title: String, text: String, url: Option<String> },
+}
+
+enum UpdMsg {
+    Checked { manual: bool, result: Result<Option<update::Manifest>, String> },
+    Installed { result: Result<update::Installed, String>, url: String },
 }
 
 impl App {
@@ -179,7 +212,11 @@ impl App {
         let mut machine_text = camcore::machine::DEFAULT_MACHINE_TOML.to_string();
         let mut last_dir = None;
         let mut machine_path = None;
+        let mut auto_update_check = true;
+        let mut skipped_version = None;
         if let Some(st) = cc.storage {
+            auto_update_check = eframe::get_value::<bool>(st, "auto_update_check").unwrap_or(true);
+            skipped_version = eframe::get_value::<String>(st, "skipped_version");
             if let Some(t) = eframe::get_value::<String>(st, "machine_toml")
                 && let Ok(m) = MachineConfig::from_toml(&t) {
                     machine = m;
@@ -188,6 +225,7 @@ impl App {
             last_dir = eframe::get_value::<PathBuf>(st, "last_dir");
             machine_path = eframe::get_value::<PathBuf>(st, "machine_path");
         }
+
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut style = (*cc.egui_ctx.global_style()).clone();
         style.spacing.item_spacing = egui::vec2(6.0, 5.0);
@@ -228,6 +266,9 @@ impl App {
             tab: Tab::View,
             dirty_mesh: true,
             dirty_lines: true,
+            upd: UpdateUi::default(),
+            auto_update_check,
+            skipped_version,
             job: None,
             log: vec![(false, "Open an STL (File > Open STL…) or try File > Load demo part.".into())],
             last_dir,
@@ -641,6 +682,13 @@ impl App {
                     ui.close();
                     self.show_help = true;
                 }
+                ui.separator();
+                if ui.button("Check for updates...").clicked() {
+                    ui.close();
+                    self.start_update_check(ui.ctx(), true);
+                }
+                ui.checkbox(&mut self.auto_update_check, "Check for updates at startup");
+                ui.label(RichText::new(format!("TiltCAM {}", update::CURRENT_VERSION)).weak().small());
             });
         });
     }
@@ -1321,6 +1369,10 @@ impl App {
     /// One-shot actions from the command line (also used for automated screenshots).
     fn startup_actions(&mut self, ctx: &egui::Context) {
         if self.frames == 1 {
+            let automated = self.start.screenshot.is_some() || std::env::var_os("TILTCAM_NO_UPDATE_CHECK").is_some();
+            if self.auto_update_check && !automated {
+                self.start_update_check(ctx, false);
+            }
             if let Some(m) = self.start.machine.take()
                 && let Ok(t) = std::fs::read_to_string(&m) {
                     self.machine_text = t;
@@ -1563,12 +1615,188 @@ fn tool_table(ui: &mut egui::Ui, tools: &mut Vec<Tool>) -> bool {
     c
 }
 
+impl App {
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if matches!(self.upd.state, UpdState::Checking { .. } | UpdState::Installing { .. }) {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = update::check().map_err(|e| format!("{e:#}"));
+            let _ = tx.send(UpdMsg::Checked { manual, result });
+            ctx.request_repaint();
+        });
+        self.upd = UpdateUi { state: UpdState::Checking { manual }, rx: Some(rx) };
+    }
+
+    fn start_update_install(&mut self, ctx: &egui::Context, m: update::Manifest) {
+        let progress = Arc::new(update::Progress::default());
+        let (tx, rx) = channel();
+        let (ctx2, p2, version) = (ctx.clone(), progress.clone(), m.version.clone());
+        std::thread::spawn(move || {
+            let result = update::install(&m, &p2).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(UpdMsg::Installed { result, url: m.url.clone() });
+            ctx2.request_repaint();
+        });
+        self.upd = UpdateUi { state: UpdState::Installing { version, progress }, rx: Some(rx) };
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.upd.rx else { return };
+        let msg = match rx.try_recv() {
+            Ok(m) => m,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if matches!(self.upd.state, UpdState::Installing { .. }) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.upd = UpdateUi::default();
+                return;
+            }
+        };
+        self.upd.rx = None;
+        self.upd.state = match msg {
+            UpdMsg::Checked { manual, result: Ok(Some(m)) } => {
+                if !manual && self.skipped_version.as_deref() == Some(m.version.as_str()) {
+                    UpdState::Idle
+                } else {
+                    UpdState::Available(m)
+                }
+            }
+            UpdMsg::Checked { manual: true, result: Ok(None) } => UpdState::Message {
+                title: "No update".into(),
+                text: format!("TiltCAM {} is the latest version.", update::CURRENT_VERSION),
+                url: None,
+            },
+            UpdMsg::Checked { manual: true, result: Err(e) } => {
+                UpdState::Message { title: "Update check failed".into(), text: e, url: None }
+            }
+            UpdMsg::Checked { manual: false, result } => {
+                // Quiet at startup: offline or no release is not worth a dialog.
+                if let Err(e) = result {
+                    self.log.push((false, format!("Update check failed: {e}")));
+                }
+                UpdState::Idle
+            }
+            UpdMsg::Installed { result: Ok(done), .. } => {
+                if let update::Installed::Relaunch(mut cmd) = done
+                    && let Err(e) = cmd.spawn()
+                {
+                    self.warn(format!("Updated, but could not restart TiltCAM ({e}); start it again yourself."));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                UpdState::Idle
+            }
+            UpdMsg::Installed { result: Err(e), url } => UpdState::Message {
+                title: "Update failed".into(),
+                text: format!("{e}\n\nNothing was changed. You can download the new version from the release page."),
+                url: Some(url),
+            },
+        };
+    }
+
+    fn update_window(&mut self, ctx: &egui::Context) {
+        let mut next = None;
+        match &self.upd.state {
+            UpdState::Idle | UpdState::Checking { manual: false } => {}
+            UpdState::Checking { manual: true } => {
+                egui::Window::new("Software update").collapsible(false).resizable(false).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking for updates...");
+                    });
+                });
+            }
+            UpdState::Available(m) => {
+                egui::Window::new("Software update")
+                    .collapsible(false)
+                    .default_width(460.0)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(RichText::new(format!("TiltCAM {} is available", m.version)).strong().size(16.0));
+                        ui.label(format!("You have {}.", update::CURRENT_VERSION));
+                        if !m.notes.trim().is_empty() {
+                            ui.add_space(4.0);
+                            ui.label("What's new:");
+                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                ui.label(RichText::new(m.notes.trim()).monospace().small());
+                            });
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("TiltCAM restarts after updating. Save your project first.").weak());
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(RichText::new("Update and restart").strong()).clicked() {
+                                next = Some(1);
+                            }
+                            if ui.button("Later").clicked() {
+                                next = Some(2);
+                            }
+                            if ui.button("Skip this version").clicked() {
+                                next = Some(3);
+                            }
+                            if ui.link("Release page").clicked() {
+                                update::open_url(&m.url);
+                            }
+                        });
+                    });
+            }
+            UpdState::Installing { version, progress } => {
+                egui::Window::new("Software update").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label(format!("Downloading TiltCAM {version}..."));
+                    let bar = match progress.fraction() {
+                        Some(f) => egui::ProgressBar::new(f).show_percentage(),
+                        None => egui::ProgressBar::new(0.0).animate(true),
+                    };
+                    ui.add(bar.desired_width(320.0));
+                });
+            }
+            UpdState::Message { title, text, url } => {
+                egui::Window::new(title.as_str()).collapsible(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label(text.as_str());
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if let Some(u) = url
+                            && ui.button("Open release page").clicked()
+                        {
+                            update::open_url(u);
+                            next = Some(2);
+                        }
+                        if ui.button("OK").clicked() {
+                            next = Some(2);
+                        }
+                    });
+                });
+            }
+        }
+        match next {
+            Some(1) => {
+                if let UpdState::Available(m) = std::mem::take(&mut self.upd.state) {
+                    self.start_update_install(ctx, m);
+                }
+            }
+            Some(2) => self.upd = UpdateUi::default(),
+            Some(3) => {
+                if let UpdState::Available(m) = &self.upd.state {
+                    self.skipped_version = Some(m.version.clone());
+                }
+                self.upd = UpdateUi::default();
+            }
+            _ => {}
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
         self.startup_actions(&ctx);
         self.poll_job(&ctx);
+        self.poll_update(&ctx);
         // drag & drop STL / project files
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for p in dropped {
@@ -1594,6 +1822,7 @@ impl eframe::App for App {
             }
         });
         self.windows(&ctx);
+        self.update_window(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1603,6 +1832,10 @@ impl eframe::App for App {
         }
         if let Some(p) = &self.machine_path {
             eframe::set_value(storage, "machine_path", p);
+        }
+        eframe::set_value(storage, "auto_update_check", &self.auto_update_check);
+        if let Some(v) = &self.skipped_version {
+            eframe::set_value(storage, "skipped_version", v);
         }
     }
 
