@@ -1722,7 +1722,7 @@ impl App {
                             ui.add_space(4.0);
                             ui.label("What's new:");
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                ui.label(RichText::new(m.notes.trim()).monospace().small());
+                                ui.label(m.notes.trim());
                             });
                         }
                         ui.add_space(4.0);
