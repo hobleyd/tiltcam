@@ -473,6 +473,73 @@ impl App {
         }
     }
 
+    /// Export all setups, or only `which`, to a setups file.
+    fn export_setups(&mut self, which: Option<usize>) {
+        if self.project.setups.is_empty() {
+            return;
+        }
+        let stem = match which.and_then(|i| self.project.setups.get(i)) {
+            Some(s) => format!("{}_{}", self.project.name, s.name),
+            None => format!("{}_setups", self.project.name),
+        };
+        let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let Some(p) = self.file_dialog().add_filter("TiltCAM setups", &["toml"]).set_file_name(format!("{stem}.toml")).save_file() else { return };
+        self.remember_dir(&p);
+        let sel = which.map(|i| vec![i]);
+        match self.project.export_setups(&p, sel.as_deref()) {
+            Ok(n) => self.info(format!("Exported {n} setup(s) with their operations and tools to {}", p.display())),
+            Err(e) => self.warn(format!("{e:#}")),
+        }
+    }
+
+    /// Import setups from a file, adding to or replacing the current ones.
+    fn import_setups(&mut self, replace: bool) {
+        let Some(p) = self.file_dialog().add_filter("TiltCAM setups", &["toml"]).pick_file() else { return };
+        self.remember_dir(&p);
+        let before = self.project.setups.len();
+        match self.project.import_setups(&p, replace) {
+            Ok((n, notes)) => {
+                self.info(format!("Imported {n} setup(s) from {}{}", p.display(), if replace { ", replacing the previous ones" } else { "" }));
+                for note in notes {
+                    self.warn(note);
+                }
+                self.sel_setup = Some(if replace { 0 } else { before });
+                self.sel_op = None;
+                self.invalidate();
+            }
+            Err(e) => self.warn(format!("{e:#}")),
+        }
+    }
+
+    fn setups_menu_items(&mut self, ui: &mut egui::Ui) {
+        let has = !self.project.setups.is_empty();
+        ui.menu_button("Export setups", |ui| {
+            if ui.add_enabled(has, egui::Button::new("All setups…")).clicked() {
+                ui.close();
+                self.export_setups(None);
+            }
+            let sel = self.sel_setup.filter(|&i| i < self.project.setups.len());
+            let label = match sel {
+                Some(i) => format!("Selected setup ({})…", self.project.setups[i].name),
+                None => "Selected setup…".to_string(),
+            };
+            if ui.add_enabled(sel.is_some(), egui::Button::new(label)).clicked() {
+                ui.close();
+                self.export_setups(sel);
+            }
+        });
+        ui.menu_button("Import setups", |ui| {
+            if ui.button("Add to current setups…").clicked() {
+                ui.close();
+                self.import_setups(false);
+            }
+            if ui.button("Replace current setups…").clicked() {
+                ui.close();
+                self.import_setups(true);
+            }
+        });
+    }
+
     fn file_dialog(&self) -> rfd::FileDialog {
         let d = rfd::FileDialog::new();
         match &self.last_dir {
@@ -638,6 +705,8 @@ impl App {
                         self.save_project(&p);
                     }
                 }
+                ui.separator();
+                self.setups_menu_items(ui);
                 ui.separator();
                 if ui.add_enabled(self.result.is_some(), egui::Button::new("Export G-code…")).clicked() {
                     ui.close();
@@ -867,6 +936,11 @@ impl App {
                 if ui.add_enabled(self.part.is_some(), egui::Button::new("Auto-pick")).on_hover_text("Choose workplanes from the part geometry and the machine's reach, with default operations").clicked() {
                     self.auto_setups();
                 }
+                ui.menu_button("Import/Export", |ui| {
+                    self.setups_menu_items(ui);
+                })
+                .response
+                .on_hover_text("Save setups (with their operations and tools) to reuse on other parts, or load them");
                 if ui.button("+ Add").clicked() {
                     let ops = self.project.default_ops();
                     self.project.setups.push(Setup { name: format!("PLANE {}", self.project.setups.len() + 1), enabled: true, origin: [0.0; 3], euler: EulerZXZ::default(), operations: ops });

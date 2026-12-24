@@ -126,6 +126,20 @@ impl Setup {
     }
 }
 
+/// Setups exported on their own (File > Export setups), to reuse on other
+/// parts: the setups with their operations, the tools those operations use,
+/// and the WCS origin choice the G68.2 origins are relative to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetupsFile {
+    /// Format version, and a marker that this is a setups file.
+    pub tiltcam_setups: u32,
+    #[serde(default)]
+    pub wcs_origin: Option<WcsOrigin>,
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+    pub setups: Vec<Setup>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub name: String,
@@ -217,6 +231,89 @@ impl Project {
     pub fn save(&self, path: &Path) -> Result<()> {
         std::fs::write(path, toml::to_string_pretty(self)?)?;
         Ok(())
+    }
+
+    /// Write `which` setups (all if None) with their operations and the tools
+    /// those use to a setups file.
+    pub fn export_setups(&self, path: &Path, which: Option<&[usize]>) -> Result<usize> {
+        let setups: Vec<Setup> = match which {
+            Some(ix) => ix.iter().filter_map(|&i| self.setups.get(i).cloned()).collect(),
+            None => self.setups.clone(),
+        };
+        let used: std::collections::BTreeSet<u32> = setups.iter().flat_map(|s| s.operations.iter().map(|o| o.tool)).collect();
+        let file = SetupsFile {
+            tiltcam_setups: 1,
+            wcs_origin: Some(self.wcs_origin),
+            tools: self.tools.iter().filter(|t| used.contains(&t.number)).cloned().collect(),
+            setups,
+        };
+        std::fs::write(path, toml::to_string_pretty(&file)?).with_context(|| format!("writing {}", path.display()))?;
+        Ok(file.setups.len())
+    }
+
+    /// Read a setups file into this project, replacing the setups or adding
+    /// to them. Tools the project lacks are added; a tool number the project
+    /// already defines differently keeps the project's tool. Returns notes
+    /// worth showing (renames, tool conflicts, WCS mismatch).
+    pub fn import_setups(&mut self, path: &Path, replace: bool) -> Result<(usize, Vec<String>)> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let file: SetupsFile = toml::from_str(&text).with_context(|| format!("parsing {} as a setups file", path.display()))?;
+        if file.setups.is_empty() {
+            anyhow::bail!("{} contains no setups", path.display());
+        }
+        let mut notes = Vec::new();
+        if let Some(w) = file.wcs_origin
+            && w != self.wcs_origin
+        {
+            notes.push(format!(
+                "The setups were made with the WCS origin at {}, this project uses {}: G68.2 origins are relative to it, so check them.",
+                w.label(),
+                self.wcs_origin.label()
+            ));
+        }
+        let same = |a: &Tool, b: &Tool| toml::to_string(a).ok() == toml::to_string(b).ok();
+        for t in &file.tools {
+            match self.tools.iter().find(|p| p.number == t.number) {
+                None => {
+                    notes.push(format!("Added tool T{} ({}) to the tool library.", t.number, t.name));
+                    self.tools.push(t.clone());
+                }
+                Some(p) if !same(p, t) => notes.push(format!(
+                    "T{} differs: the file has \"{}\" (D{}), the project keeps \"{}\" (D{}). The imported operations will use the project's.",
+                    t.number,
+                    t.name,
+                    crate::post::fnum(t.diameter, 3),
+                    p.name,
+                    crate::post::fnum(p.diameter, 3)
+                )),
+                _ => {}
+            }
+        }
+        self.tools.sort_by_key(|t| t.number);
+        for s in &file.setups {
+            for o in &s.operations {
+                if self.tool(o.tool).is_none() {
+                    notes.push(format!("{}: {} uses T{}, which is in neither the file nor the tool library.", s.name, o.name, o.tool));
+                }
+            }
+        }
+        if replace {
+            self.setups.clear();
+        }
+        let n = file.setups.len();
+        for mut s in file.setups {
+            if self.setups.iter().any(|e| e.name == s.name) {
+                let base = s.name.clone();
+                let mut k = 2;
+                while self.setups.iter().any(|e| e.name == format!("{base} ({k})")) {
+                    k += 1;
+                }
+                s.name = format!("{base} ({k})");
+                notes.push(format!("Renamed imported setup {base} to {} (name already used).", s.name));
+            }
+            self.setups.push(s);
+        }
+        Ok((n, notes))
     }
 
     pub fn tool(&self, number: u32) -> Option<&Tool> {
@@ -517,5 +614,61 @@ fn travel_check(
                 ax.name, lo[k], hi[k], ax.min, ax.max
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("tiltcam-{}-{name}", std::process::id()))
+    }
+
+    fn sample() -> Project {
+        let mut p = Project::default();
+        let ops = p.default_ops();
+        p.setups.push(Setup { name: "TOP".into(), enabled: true, origin: [0.0; 3], euler: EulerZXZ::default(), operations: ops.clone() });
+        p.setups.push(Setup { name: "TILT".into(), enabled: false, origin: [1.0, 2.0, 3.0], euler: EulerZXZ::new(90.0, 30.0, 0.0), operations: ops[..1].to_vec() });
+        p
+    }
+
+    #[test]
+    fn setups_round_trip() {
+        let src = sample();
+        let path = tmp("setups.toml");
+        assert_eq!(src.export_setups(&path, None).unwrap(), 2);
+
+        // Into an empty project with no tools: everything comes across.
+        let mut dst = Project { tools: vec![], ..Default::default() };
+        let (n, notes) = dst.import_setups(&path, true).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(dst.setups.len(), 2);
+        assert_eq!(dst.setups[1].origin, [1.0, 2.0, 3.0]);
+        assert!(!dst.setups[1].enabled);
+        assert!((dst.setups[1].euler.j - 30.0).abs() < 1e-12);
+        assert_eq!(dst.tools.len(), 3, "{notes:?}");
+        assert_eq!(dst.setups[0].operations.len(), src.setups[0].operations.len());
+
+        // Adding again renames; a conflicting tool keeps the project's.
+        dst.tools[0].diameter = 12.0;
+        dst.wcs_origin = WcsOrigin::StockBottomCenter;
+        let (_, notes) = dst.import_setups(&path, false).unwrap();
+        assert_eq!(dst.setups.len(), 4);
+        assert_eq!(dst.setups[2].name, "TOP (2)");
+        assert_eq!(dst.tools[0].diameter, 12.0);
+        let all = notes.join("|");
+        assert!(all.contains("T1 differs") && all.contains("WCS origin") && all.contains("Renamed"), "{all}");
+
+        // Exporting a selection carries only the tools it uses.
+        src.export_setups(&path, Some(&[1])).unwrap();
+        let f: SetupsFile = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(f.setups.len(), 1);
+        assert_eq!(f.tools.iter().map(|t| t.number).collect::<Vec<_>>(), vec![src.setups[1].operations[0].tool]);
+
+        // A project file is not a setups file.
+        src.save(&path).unwrap();
+        assert!(Project::default().import_setups(&path, true).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

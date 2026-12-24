@@ -77,6 +77,16 @@ key can't verify new releases, so they must be updated by hand once.
 
 Projects (part path, stock, tools, setups, operations) are saved as TOML (File ▸ Save project).
 
+**Setups ▸ Import/Export** (also in the File menu) saves setups on their own, to reuse on
+other parts. The file holds every setup or only the selected one, with its operations, the
+tools those operations use, and the WCS origin choice the G68.2 origins are relative to.
+Importing adds to the current setups or replaces them:
+- Tools missing from the tool library are added.
+- A tool number the project already defines differently keeps the project's tool, with a
+  warning.
+- Clashing setup names get a suffix.
+- A different WCS origin choice is flagged, because the G68.2 origins assume it.
+
 Start-up options: `tiltcam [part.stl | project.toml] [--machine m.toml] [--demo] [--auto] [--generate] [--simulate <seconds|end>]`.
 
 ### Simulator
@@ -114,6 +124,9 @@ tiltcam-cli part.stl -o part.nc
 # your machine; save the project so you can edit setups/ops and re-run
 tiltcam-cli part.stl -m machines/my_machine.toml -o part.nc --save-project part.toml
 tiltcam-cli -p part.toml -m machines/my_machine.toml -o part.nc
+
+# setups exported from the app (Setups > Import/Export), applied to another part
+tiltcam-cli other.stl -m machines/my_machine.toml --setups vise_6_sides.toml -o other.nc
 
 tiltcam-cli --demo examples/demo_part.stl   # write the demo part
 ```

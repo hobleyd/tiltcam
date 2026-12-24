@@ -19,6 +19,8 @@ OPTIONS:
   -p, --project <file.toml>   project (tools, setups, operations); without one,
                               workplanes are chosen automatically with default ops
       --auto                  re-pick workplanes automatically even with --project
+      --setups <file.toml>    use the setups (and their tools) from a file exported
+                              by the app (File > Export setups) instead of picking them
   -o, --out <file.nc>         output program (default: <part>.nc)
       --save-project <file>   write the project used (edit it, then pass with -p)
       --scale <f>             STL units to mm (25.4 for inch STLs)
@@ -39,6 +41,7 @@ fn main() -> Result<()> {
     let mut out = None;
     let mut save = None;
     let mut auto = false;
+    let mut setups_file: Option<PathBuf> = None;
     let mut simulate = false;
     let mut scale = None;
     let mut it = args.into_iter();
@@ -57,6 +60,7 @@ fn main() -> Result<()> {
             "--save-project" => save = Some(PathBuf::from(val()?)),
             "--scale" => scale = Some(val()?.parse::<f64>()?),
             "--auto" => auto = true,
+            "--setups" => setups_file = Some(PathBuf::from(val()?)),
             "--simulate" => simulate = true,
             s if s.starts_with('-') => bail!("unknown option {s}\n\n{USAGE}"),
             s => stl = Some(PathBuf::from(s)),
@@ -95,7 +99,13 @@ fn main() -> Result<()> {
     let (lo, hi) = part.mesh.bbox();
     println!("Machine : {}", machine.name);
     println!("Part    : {} triangles, WCS bbox ({:.2},{:.2},{:.2})..({:.2},{:.2},{:.2})", mesh.tris.len(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
-    if project.setups.is_empty() || auto {
+    if let Some(f) = &setups_file {
+        let (n, notes) = project.import_setups(f, true)?;
+        println!("Setups  : {n} from {}", f.display());
+        for note in notes {
+            println!("  NOTE: {note}");
+        }
+    } else if project.setups.is_empty() || auto {
         for n in project.auto_setups(&machine, &part) {
             println!("  {n}");
         }
