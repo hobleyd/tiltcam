@@ -26,7 +26,7 @@ fn main() -> eframe::Result {
     }
     update::cleanup();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 920.0]).with_min_inner_size([900.0, 600.0]).with_title("TiltCAM"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 920.0]).with_min_inner_size([900.0, 600.0]).with_title(format!("TiltCAM {}", update::CURRENT_VERSION)),
         depth_buffer: 24,
         multisampling: 4,
         renderer: eframe::Renderer::Glow,
