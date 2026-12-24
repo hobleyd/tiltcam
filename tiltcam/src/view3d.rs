@@ -2,6 +2,7 @@
 
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3, Vec4};
+use std::collections::HashMap;
 
 /// Orbit camera, Z up.
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +72,12 @@ pub struct Renderer {
     pending_mesh: Option<Vec<f32>>,
     pending_lines: Option<Vec<f32>>,
     pending_overlay: Option<Vec<f32>>,
+    /// Simulated stock, one mesh per voxel chunk, plus the tool.
+    sim: HashMap<usize, Gpu>,
+    pending_sim: Vec<(usize, Vec<f32>)>,
+    clear_sim: bool,
+    tool: Option<Gpu>,
+    pending_tool: Option<Vec<f32>>,
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +87,8 @@ pub struct PaintParams {
     pub light: Vec3,
     pub lines_on_top: bool,
     pub background: [f32; 3],
+    /// Draw the part mesh (off while simulating).
+    pub show_mesh: bool,
 }
 
 const MESH_VS: &str = r#"
@@ -192,6 +201,11 @@ impl Renderer {
                 pending_mesh: None,
                 pending_lines: None,
                 pending_overlay: None,
+                sim: HashMap::new(),
+                pending_sim: Vec::new(),
+                clear_sim: false,
+                tool: None,
+                pending_tool: None,
             })
         }
     }
@@ -209,8 +223,38 @@ impl Renderer {
         self.pending_overlay = Some(v);
     }
 
+    /// Replace one simulated-stock chunk's triangles (mesh format).
+    pub fn set_sim_chunk(&mut self, id: usize, v: Vec<f32>) {
+        self.pending_sim.push((id, v));
+    }
+    /// Drop every simulated-stock chunk.
+    pub fn clear_sim(&mut self) {
+        self.pending_sim.clear();
+        self.clear_sim = true;
+    }
+    /// The simulated tool's triangles (mesh format); empty hides it.
+    pub fn set_tool(&mut self, v: Vec<f32>) {
+        self.pending_tool = Some(v);
+    }
+
     pub fn paint(&mut self, gl: &glow::Context, p: PaintParams) {
         unsafe {
+            if self.clear_sim {
+                self.clear_sim = false;
+                for (_, g) in self.sim.drain() {
+                    gl.delete_vertex_array(g.vao);
+                    gl.delete_buffer(g.vbo);
+                }
+            }
+            for (id, v) in std::mem::take(&mut self.pending_sim) {
+                let old = self.sim.remove(&id);
+                if let Some(g) = upload(gl, old, &v, &[3, 3, 3]) {
+                    self.sim.insert(id, g);
+                }
+            }
+            if let Some(v) = self.pending_tool.take() {
+                self.tool = upload(gl, self.tool.take(), &v, &[3, 3, 3]);
+            }
             if let Some(v) = self.pending_mesh.take() {
                 self.mesh = upload(gl, self.mesh.take(), &v, &[3, 3, 3]);
             }
@@ -229,7 +273,14 @@ impl Renderer {
             gl.disable(glow::BLEND);
             gl.disable(glow::CULL_FACE);
 
-            if let Some(m) = &self.mesh {
+            let meshes: Vec<&Gpu> = self
+                .mesh
+                .iter()
+                .filter(|_| p.show_mesh)
+                .chain(self.sim.values())
+                .chain(self.tool.iter())
+                .collect();
+            if !meshes.is_empty() {
                 gl.use_program(Some(self.mesh_prog));
                 gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.mesh_prog, "u_mvp").as_ref(), false, &p.mvp.to_cols_array());
                 gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.mesh_prog, "u_model").as_ref(), false, &p.model.to_cols_array());
@@ -237,8 +288,10 @@ impl Renderer {
                 // Push the surface back a little so toolpaths lying on it stay visible.
                 gl.enable(glow::POLYGON_OFFSET_FILL);
                 gl.polygon_offset(1.5, 2.0);
-                gl.bind_vertex_array(Some(m.vao));
-                gl.draw_arrays(glow::TRIANGLES, 0, m.count);
+                for m in meshes {
+                    gl.bind_vertex_array(Some(m.vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, m.count);
+                }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
             }
             gl.use_program(Some(self.line_prog));
@@ -265,7 +318,8 @@ impl Renderer {
 
     pub fn destroy(&mut self, gl: &glow::Context) {
         unsafe {
-            for g in [self.mesh.take(), self.lines.take(), self.overlay.take()].into_iter().flatten() {
+            let sim: Vec<Gpu> = self.sim.drain().map(|(_, g)| g).collect();
+            for g in [self.mesh.take(), self.lines.take(), self.overlay.take(), self.tool.take()].into_iter().flatten().chain(sim) {
                 gl.delete_vertex_array(g.vao);
                 gl.delete_buffer(g.vbo);
             }

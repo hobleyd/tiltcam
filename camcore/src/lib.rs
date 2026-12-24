@@ -19,6 +19,7 @@ pub mod ops;
 pub mod post;
 pub mod project;
 pub mod setups;
+pub mod sim;
 pub mod stock;
 pub mod toolpath;
 

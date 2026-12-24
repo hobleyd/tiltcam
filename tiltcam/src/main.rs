@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod simview;
 mod update;
 mod view3d;
 
@@ -39,7 +40,7 @@ fn main() -> eframe::Result {
     }))
 }
 
-/// Command line: `tiltcam [part.stl | project.toml] [--machine m.toml] [--demo] [--auto] [--generate] [--screenshot out.png]`
+/// Command line: `tiltcam [part.stl | project.toml] [--machine m.toml] [--demo] [--auto] [--generate] [--simulate <seconds|end>] [--screenshot out.png]`
 #[derive(Default)]
 struct StartArgs {
     open: Option<PathBuf>,
@@ -50,6 +51,8 @@ struct StartArgs {
     screenshot: Option<PathBuf>,
     tab_gcode: bool,
     machine_view: bool,
+    /// Simulate the generated program up to this many seconds (inf = end).
+    simulate: Option<f64>,
     done: bool,
 }
 
@@ -66,6 +69,7 @@ impl StartArgs {
                 "--machine-view" => a.machine_view = true,
                 "--machine" => a.machine = it.next().map(PathBuf::from),
                 "--screenshot" => a.screenshot = it.next().map(PathBuf::from),
+                "--simulate" => a.simulate = it.next().map(|v| v.parse::<f64>().unwrap_or(f64::INFINITY)),
                 _ if !s.starts_with('-') => a.open = Some(PathBuf::from(s)),
                 _ => {}
             }
@@ -176,6 +180,8 @@ struct App {
     frames: u64,
 
     upd: UpdateUi,
+    /// Machine simulation, while one is open.
+    simstate: Option<simview::SimState>,
     /// Look for a new release when the app starts.
     auto_update_check: bool,
     /// Release the user chose to skip; not offered again at startup.
@@ -267,6 +273,7 @@ impl App {
             dirty_mesh: true,
             dirty_lines: true,
             upd: UpdateUi::default(),
+            simstate: None,
             auto_update_check,
             skipped_version,
             job: None,
@@ -293,6 +300,9 @@ impl App {
     }
 
     fn invalidate(&mut self) {
+        if self.sim_source_is_result() {
+            self.stop_simulation();
+        }
         if self.result.is_some() {
             self.stale = true;
         }
@@ -436,6 +446,9 @@ impl App {
                         self.log.push((!is_note, w.clone()));
                     }
                     self.gcode_lines = res.gcode.lines().map(|s| s.to_string()).collect();
+                    if self.sim_source_is_result() {
+                        self.stop_simulation();
+                    }
                     self.result = Some(res);
                     self.result_project = Some(job.project);
                     self.stale = false;
@@ -571,6 +584,9 @@ impl App {
 
     /// Model transform: identity, or the machine pose of the selected setup.
     fn model_and_tool(&self) -> (Mat4, Option<Vec3>) {
+        if let Some(mt) = self.sim_model() {
+            return mt;
+        }
         if !self.view.machine_view {
             return (Mat4::IDENTITY, None);
         }
@@ -626,6 +642,14 @@ impl App {
                 if ui.add_enabled(self.result.is_some(), egui::Button::new("Export G-code…")).clicked() {
                     ui.close();
                     self.export_gcode();
+                }
+                if ui
+                    .add_enabled(self.part.is_some(), egui::Button::new("Simulate G-code file…"))
+                    .on_hover_text("Simulate any program for this machine against the loaded part's stock and fixture")
+                    .clicked()
+                {
+                    ui.close();
+                    self.simulate_file();
                 }
             });
             ui.menu_button("Machine", |ui| {
@@ -1125,6 +1149,23 @@ impl App {
         if ui.add_enabled(self.result.is_some() && self.job.is_none(), egui::Button::new("Export G-code…").min_size(egui::vec2(ui.available_width(), 24.0))).clicked() {
             self.export_gcode();
         }
+        if self.simstate.is_some() {
+            if ui.add(egui::Button::new("Exit simulation").min_size(egui::vec2(ui.available_width(), 24.0))).clicked() {
+                self.stop_simulation();
+            }
+        } else if ui
+            .add_enabled(self.result.is_some() && self.job.is_none(), egui::Button::new(RichText::new("Simulate").strong()).min_size(egui::vec2(ui.available_width(), 24.0)))
+            .on_hover_text("Play the generated G-code on the machine: material removal, gouges, collisions, rapids into stock, fixture hits.")
+            .clicked()
+            && let Some(r) = &self.result
+        {
+            let g = r.gcode.clone();
+            self.start_simulation(&g, "generated program".into());
+        }
+        if self.simstate.is_some() {
+            ui.separator();
+            self.sim_report(ui);
+        }
         if let Some(r) = &self.result {
             let mut t = 0.0;
             let mut cut = 0.0;
@@ -1200,7 +1241,7 @@ impl App {
             self.dirty_mesh = false;
         }
         if self.dirty_lines {
-            let (l, o) = self.build_lines();
+            let (l, o) = if self.simstate.is_some() { self.sim_lines() } else { self.build_lines() };
             let mut r = self.renderer.lock().unwrap();
             r.set_lines(l);
             r.set_overlay(o);
@@ -1244,7 +1285,7 @@ impl App {
         let proj = self.camera.proj(aspect);
         let mvp = proj * view * model;
         let fwd = (self.camera.target - self.camera.eye()).normalize();
-        let params = PaintParams { mvp, model, light: -fwd, lines_on_top: self.view.lines_on_top, background: [0.11, 0.12, 0.14] };
+        let params = PaintParams { mvp, model, light: -fwd, lines_on_top: self.view.lines_on_top, background: [0.11, 0.12, 0.14], show_mesh: self.simstate.is_none() };
         let renderer = self.renderer.clone();
         let cb = egui::PaintCallback {
             rect,
@@ -1263,7 +1304,7 @@ impl App {
             let n = c.truncate() / c.w;
             Some(egui::pos2(rect.left() + (n.x + 1.0) * 0.5 * rect.width(), rect.top() + (1.0 - n.y) * 0.5 * rect.height()))
         };
-        if let (Some(t), Some(part)) = (tool, &self.part) {
+        if let (Some(t), Some(part), None) = (tool, &self.part, &self.simstate) {
             let len = (part.stock_hi - part.stock_lo).length() as f32;
             if let (Some(a), Some(b)) = (to_screen(t * len * 0.05), to_screen(t * len * 0.9)) {
                 painter.line_segment([a, b], egui::Stroke::new(3.0, Color32::WHITE));
@@ -1292,6 +1333,28 @@ impl App {
     }
 
     fn gcode_view(&mut self, ui: &mut egui::Ui) {
+        // While simulating, show the simulated program with the running line.
+        let sim_line = self.sim_gcode_line();
+        if let (Some(st), Some((line, scroll))) = (&self.simstate, sim_line) {
+            let lines = &st.sim.program.lines;
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let row_h = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().item_spacing.y;
+            let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+            if scroll {
+                area = area.vertical_scroll_offset((line as f32 * row_h - ui.available_height() * 0.4).max(0.0));
+            }
+            area.show_rows(ui, row_h - ui.spacing().item_spacing.y, lines.len(), |ui, range| {
+                for i in range {
+                    let text = RichText::new(format!("{:>6}  {}", i + 1, lines[i])).monospace();
+                    if i == line {
+                        ui.label(text.background_color(Color32::from_rgb(40, 70, 110)).color(Color32::WHITE));
+                    } else {
+                        ui.label(text);
+                    }
+                }
+            });
+            return;
+        }
         if self.gcode_lines.is_empty() {
             ui.centered_and_justified(|ui| ui.label("Generate toolpaths to see the program."));
             return;
@@ -1404,9 +1467,23 @@ impl App {
                 self.dirty_lines = true;
             }
         }
-        // Screenshot once idle (generation finished), then quit.
+        if let Some(t) = self.start.simulate
+            && self.job.is_none()
+            && self.simstate.is_none()
+            && let Some(r) = &self.result
+        {
+            self.start.simulate = None;
+            let g = r.gcode.clone();
+            self.start_simulation(&g, "generated program".into());
+            if let Some(st) = &mut self.simstate {
+                st.playing = false;
+                st.target = t.min(st.sim.program.total_time);
+                st.follow_pose = self.start.machine_view;
+            }
+        }
+        // Screenshot once idle (generation and simulation finished), then quit.
         if let Some(path) = self.start.screenshot.clone() {
-            if !self.start.done && self.job.is_none() && self.frames > 5 {
+            if !self.start.done && self.job.is_none() && self.frames > 5 && self.start.simulate.is_none() && self.sim_settled() {
                 self.start.done = true;
                 let c2 = ctx.clone();
                 ctx.request_screenshot(move |img| {
@@ -1797,6 +1874,7 @@ impl eframe::App for App {
         self.startup_actions(&ctx);
         self.poll_job(&ctx);
         self.poll_update(&ctx);
+        self.sim_tick(&ctx);
         // drag & drop STL / project files
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for p in dropped {
@@ -1817,7 +1895,16 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::GCode, "G-code");
             });
             match self.tab {
-                Tab::View => self.view3d(ui),
+                Tab::View => {
+                    if self.simstate.is_some() {
+                        let size = egui::vec2(ui.available_width(), (ui.available_height() - 86.0).max(100.0));
+                        ui.allocate_ui(size, |ui| self.view3d(ui));
+                        ui.add_space(4.0);
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| self.sim_controls(ui));
+                    } else {
+                        self.view3d(ui)
+                    }
+                }
                 Tab::GCode => self.gcode_view(ui),
             }
         });

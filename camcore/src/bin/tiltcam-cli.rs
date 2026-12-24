@@ -22,6 +22,9 @@ OPTIONS:
   -o, --out <file.nc>         output program (default: <part>.nc)
       --save-project <file>   write the project used (edit it, then pass with -p)
       --scale <f>             STL units to mm (25.4 for inch STLs)
+      --simulate              cut the written program on a voxel stock and report
+                              gouges, collisions and rapids into material
+                              (exit status 2 if any are found)
 ";
 
 fn main() -> Result<()> {
@@ -36,6 +39,7 @@ fn main() -> Result<()> {
     let mut out = None;
     let mut save = None;
     let mut auto = false;
+    let mut simulate = false;
     let mut scale = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -53,6 +57,7 @@ fn main() -> Result<()> {
             "--save-project" => save = Some(PathBuf::from(val()?)),
             "--scale" => scale = Some(val()?.parse::<f64>()?),
             "--auto" => auto = true,
+            "--simulate" => simulate = true,
             s if s.starts_with('-') => bail!("unknown option {s}\n\n{USAGE}"),
             s => stl = Some(PathBuf::from(s)),
         }
@@ -141,6 +146,30 @@ fn main() -> Result<()> {
         project.stl_path = Some(stl_abs.strip_prefix(&dir).map(|r| r.display().to_string()).unwrap_or(stl_abs.display().to_string()));
         project.save(&p)?;
         println!("Saved project {}", p.display());
+    }
+    if simulate {
+        let t = std::time::Instant::now();
+        let mut s = camcore::sim::for_part(&res.gcode, &machine, &part, &project.tools, 0.0);
+        s.run_to_end();
+        for (ln, msg) in &s.program.notes {
+            println!("SIM NOTE line {}: {msg}", ln + 1);
+        }
+        for e in &s.events {
+            let tag = if e.kind.is_serious() { "SIM PROBLEM" } else { "SIM NOTE" };
+            println!("{tag} line {}: {} ({} voxels): {}", e.line + 1, e.kind.label(), e.count, s.program.lines[e.line].trim());
+        }
+        let serious = s.events.iter().filter(|e| e.kind.is_serious()).count();
+        println!(
+            "Simulated {} moves ({:.1} min of machining) on {:.2} mm voxels in {:.1}s: removed {:.1}% of the stock, {serious} problem(s)",
+            s.program.moves.len(),
+            s.program.total_time / 60.0,
+            s.vox.h,
+            t.elapsed().as_secs_f64(),
+            s.vox.removed_fraction() * 100.0
+        );
+        if serious > 0 {
+            std::process::exit(2);
+        }
     }
     Ok(())
 }

@@ -73,10 +73,37 @@ key can't verify new releases, so they must be updated by hand once.
    add setups by hand; double-click the part to pick a face for "Axis normal to picked face".
 4. **Generate toolpaths**, inspect them (colour by setup, per-setup or per-op toolpaths, the
    G-code tab, machine view), then **Export G-code…**.
+5. **Simulate** plays the program on the machine (see below).
 
 Projects (part path, stock, tools, setups, operations) are saved as TOML (File ▸ Save project).
 
-Start-up options: `tiltcam [part.stl | project.toml] [--machine m.toml] [--demo] [--auto] [--generate]`.
+Start-up options: `tiltcam [part.stl | project.toml] [--machine m.toml] [--demo] [--auto] [--generate] [--simulate <seconds|end>]`.
+
+### Simulator
+
+**Simulate** (right panel) runs the generated program the way the control will. It reads the
+**G-code text**, not TiltCAM's internal toolpaths, so the post output itself is checked:
+`G68.2` frames, `G53.1` tool-axis changes, `G43`, `G28` retracts and the `G81`/`G83` cycles.
+**File ▸ Simulate G-code file…** does the same for any program, against the loaded part's stock
+and fixture, with tools taken from the tool library (or the program's header comments).
+
+- The stock is a voxel model (about 4 million voxels; 0.42 mm for the demo part) that the tool
+  cuts as it moves. Each cut face takes its setup's colour. Gouges are red, untouched stock is
+  tan and the fixture is grey.
+- Transport: restart, play/pause, step a move, next line, run to the end, a speed slider (x1
+  to x2000) and a timeline to scrub. The bar shows the running line, tool, rotary angles,
+  plane coordinates and feed. *Follow G-code* highlights the line in the G-code tab. *Machine
+  pose* tilts the part as the rotaries hold it at each `G53.1`.
+- **Problems found:** gouges (the cutter entering the part by more than half a voxel), rapids
+  into material, cutting with the spindle stopped, the shank or holder hitting material, any
+  contact with the fixture, and tools missing from the library. *Stop at problems* pauses on
+  each one; click one in the list to jump to it. A drill wider than the modelled hole (allowed
+  by the drilling tolerance) is shown as a note.
+- **Program checks:** `G53.1`, tool changes or rotary homing with the tool not retracted, moving
+  in a `G68.2` plane without `G53.1`, `G43 H` not matching the tool, feeds without `G43`, a plane
+  outside the rotary limits, and codes the simulator doesn't model.
+- Command line: `tiltcam-cli part.stl -o part.nc --simulate` prints the same report and exits
+  with status 2 if there are problems.
 
 ### Command line
 
@@ -153,7 +180,8 @@ G49
    (Tools ▸ Tool library…). Holder collisions are only checked when they are set.
 5. **Fixture.** Default: a block under the stock footprint. Adjust its XY margin and top Z to
    your vise or pedestal.
-6. Simulate the program in your usual verifier, then dry-run above the part.
+6. **Simulate** it here, then in your usual verifier if you have one, then dry-run above the
+   part.
 
 ## How it works
 
@@ -179,7 +207,9 @@ G49
 - **Tests.** `cargo test --workspace --release` runs unit tests (kinematics, Euler angles,
   drop-cutter against brute force, contours, number format) and an end-to-end gouge test. The
   gouge test machines the demo part on all automatically chosen setups and checks every move
-  against exact geometry.
+  against exact geometry. The simulation test runs the demo's G-code through the simulator and
+  requires no problems. It then tilts one `G68.2` plane the wrong way and requires the
+  simulator to catch the crash.
 
 ## Limitations
 
@@ -189,7 +219,9 @@ G49
   adaptive/trochoidal clearing or helical ramps yet.
 - **Cutters:** flat, ball and drill. No bull-nose yet.
 - **Collision model:** part, a box fixture and a cylindrical holder. The spindle head, trunnion
-  and table are not modelled; the travel check is approximate.
+  and table are not modelled; the travel check is approximate. The simulator models the top
+  15 mm of the fixture block and an 80 mm holder. Its resolution is the voxel size, and it
+  simulates rapids as straight lines (linear rapids, checklist item 2).
 - **Hole detection** finds round holes along the setup's tool axis. Drill depth comes from the
   model; through holes break out by 0.3 × D + 0.5 mm below the part.
 - **G68.2 P0 only** (Euler Z-X-Z). The default is K=0, so the feature X axis stays in the WCS
