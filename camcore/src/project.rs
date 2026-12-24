@@ -257,7 +257,14 @@ impl Project {
     /// worth showing (renames, tool conflicts, WCS mismatch).
     pub fn import_setups(&mut self, path: &Path, replace: bool) -> Result<(usize, Vec<String>)> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let file: SetupsFile = toml::from_str(&text).with_context(|| format!("parsing {} as a setups file", path.display()))?;
+        // Accept an exported setups file, or a saved project (its setups, tools and WCS origin).
+        let file: SetupsFile = match toml::from_str::<SetupsFile>(&text) {
+            Ok(f) => f,
+            Err(e) => match toml::from_str::<Project>(&text) {
+                Ok(p) => SetupsFile { tiltcam_setups: 1, wcs_origin: Some(p.wcs_origin), tools: p.tools, setups: p.setups },
+                Err(_) => return Err(anyhow::Error::new(e).context(format!("{} is neither a setups file nor a TiltCAM project", path.display()))),
+            },
+        };
         if file.setups.is_empty() {
             anyhow::bail!("{} contains no setups", path.display());
         }
@@ -634,6 +641,18 @@ mod tests {
     }
 
     #[test]
+    fn import_setups_from_project_file() {
+        let src = sample();
+        let path = tmp("project.toml");
+        std::fs::write(&path, toml::to_string(&src).unwrap()).unwrap();
+        let mut dst = Project { tools: vec![], ..Default::default() };
+        let (n, _) = dst.import_setups(&path, true).unwrap();
+        assert_eq!(n, src.setups.len());
+        assert_eq!(dst.setups.len(), src.setups.len());
+        assert_eq!(dst.tools.len(), src.tools.len());
+    }
+
+    #[test]
     fn setups_round_trip() {
         let src = sample();
         let path = tmp("setups.toml");
@@ -666,9 +685,10 @@ mod tests {
         assert_eq!(f.setups.len(), 1);
         assert_eq!(f.tools.iter().map(|t| t.number).collect::<Vec<_>>(), vec![src.setups[1].operations[0].tool]);
 
-        // A project file is not a setups file.
-        src.save(&path).unwrap();
-        assert!(Project::default().import_setups(&path, true).is_err());
+        // Something that is neither a setups file nor a project is refused.
+        std::fs::write(&path, "name = 1\n").unwrap();
+        let e = Project::default().import_setups(&path, true).unwrap_err();
+        assert!(format!("{e:#}").contains("neither a setups file nor a TiltCAM project"), "{e:#}");
         let _ = std::fs::remove_file(&path);
     }
 }

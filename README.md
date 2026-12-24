@@ -80,7 +80,7 @@ Projects (part path, stock, tools, setups, operations) are saved as TOML (File â
 **Setups â–¸ Import/Export** (also in the File menu) saves setups on their own, to reuse on
 other parts. The file holds every setup or only the selected one, with its operations, the
 tools those operations use, and the WCS origin choice the G68.2 origins are relative to.
-Importing adds to the current setups or replaces them:
+Importing (from a setups file or a saved project) adds to the current setups or replaces them:
 - Tools missing from the tool library are added.
 - A tool number the project already defines differently keeps the project's tool, with a
   warning.

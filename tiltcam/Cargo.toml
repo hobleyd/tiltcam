@@ -1,6 +1,6 @@
 [package]
 name = "tiltcam"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "STL to Fanuc G68.2 tilted-workplane (3+2) CAM for 5/6-axis machines"
 
